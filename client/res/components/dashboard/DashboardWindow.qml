@@ -47,9 +47,6 @@ DecoratedWindow {
   // and gives us a smaller size as maxSize if necessary.
   windowLogicalHeight: content.pageHeight
 
-  // Properties common to DashboardWindow and DashboardPopup
-  readonly property bool slideBlending: false // Used in DashboardWrapper
-
   // Even with the color set this way, we still get a brief flash of white when
   // expanding the windowed-mode dashboard on Windows.  Qt probably sets a white
   // background brush in the window class (which is super-Windows-specific and
@@ -57,6 +54,7 @@ DecoratedWindow {
   // background brush to the dashboard color (which would probably be OK since
   // all windows in this app use this color).
   color: Theme.dashboard.backgroundColor
+  persistGraphicsResources: Qt.platform.os === 'windows'
   title: BrandHelper.brandName
   visible: false
 

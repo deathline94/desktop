@@ -18,6 +18,7 @@
 
 #include <common/src/common.h>
 #include <common/src/settings/daemonsettings.h>
+#include <common/src/settings/daemonaccount.h>
 #include <QtTest>
 
 class tst_daemonsettings : public QObject
@@ -25,6 +26,29 @@ class tst_daemonsettings : public QObject
     Q_OBJECT
 
 private slots:
+#ifdef Q_OS_WIN
+    void rememberedPasswordIsProtectedAndAccountBound()
+    {
+        const QString username = QStringLiteral("test-account");
+        const QString password = QStringLiteral("test password é");
+        DaemonAccount account;
+        account.username(username);
+        QVERIFY(account.rememberPassword(username, password));
+        QVERIFY(DaemonAccount::sensitiveProperties().count(QStringLiteral("protectedLogin")));
+        QVERIFY(!account.protectedLogin().isEmpty());
+        QVERIFY(account.password().isEmpty());
+        QVERIFY(!QJsonDocument{account.toJsonObject()}.toJson().contains(password.toUtf8()));
+
+        DaemonAccount restored;
+        restored.readJsonObject(account.toJsonObject());
+        QCOMPARE(restored.rememberedPassword(), password);
+        restored.username(QStringLiteral("another-account"));
+        QVERIFY(restored.rememberedPassword().isEmpty());
+        restored.reset();
+        QVERIFY(restored.protectedLogin().isEmpty());
+    }
+#endif
+
     void testSplitTunnelActivationFailedDefaultsFalse()
     {
         DaemonSettings settings;

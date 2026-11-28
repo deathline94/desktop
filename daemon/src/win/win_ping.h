@@ -63,7 +63,7 @@ private:
 
 signals:
     // Emitted when the reply is received.
-    void receivedReply(quint32 address);
+    void receivedReply(quint32 address, quint32 roundTripMs);
     void receivedError(int errCode);
 
 private:

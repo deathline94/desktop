@@ -130,6 +130,24 @@ Rectangle {
 
   // Screen reader annotation for the region list
   property string regionListLabel
+  readonly property bool incrementalRows: Qt.platform.os === 'windows'
+
+  ListModel { id: regionSlots }
+
+  // Make the first rows usable before building the entire list.
+  Timer {
+    interval: 16
+    repeat: true
+    running: regionListView.incrementalRows && regionSlots.count < regionListView.allRegionRows.length
+    onTriggered: {
+      let rowsLeft = 12
+      while(rowsLeft > 0 && regionSlots.count < regionListView.allRegionRows.length) {
+        let slot = regionSlots.count
+        rowsLeft -= 1 + regionListView.allRegionRows[slot].regionChildren.length
+        regionSlots.append({slot: slot})
+      }
+    }
+  }
 
   ThemedScrollView {
     id: scrollView
@@ -160,9 +178,11 @@ Rectangle {
       contentHeight: 1
 
       function applyViewHeight() {
-        if(scrollViewColumn.implicitHeight !== regionListFlickable.contentHeight) {
-          regionListFlickable.contentHeight = scrollViewColumn.implicitHeight
-        }
+        let fullHeight = scrollViewColumn.implicitHeight
+        if(regionListView.incrementalRows && !searchTerm && regionSlots.count < allRegionRows.length)
+          fullHeight = Math.max(fullHeight, contentY + height)
+        if(fullHeight !== contentHeight)
+          contentHeight = fullHeight
       }
 
       Timer {
@@ -206,6 +226,8 @@ Rectangle {
         Repeater {
           id: dedicatedIpsRepeater
           model: displayDedicatedIpsArray
+          onItemAdded: Qt.callLater(regionListView.refreshRegionRows)
+          onItemRemoved: Qt.callLater(regionListView.refreshRegionRows)
           delegate: DedicatedIpRegion {
             Layout.fillWidth: true
             region: modelData
@@ -233,11 +255,20 @@ Rectangle {
         }
         Repeater {
           id: regionsRepeater
-          model: displayRegionsArray
+          model: regionListView.incrementalRows ? regionSlots : displayRegionsArray
+          onItemAdded: Qt.callLater(regionListView.refreshRegionRows)
+          onItemRemoved: Qt.callLater(regionListView.refreshRegionRows)
           delegate: RegionDelegate {
-            region: modelData.region
-            regionCountry: modelData.regionCountry
-            regionChildren: modelData.regionChildren
+            readonly property var baseRow: regionListView.incrementalRows ? allRegionRows[model.slot] : modelData
+            readonly property var searchRow: baseRow && searchRegionRows[baseRow.regionCountry]
+            readonly property bool includeRow: !!baseRow &&
+              (!regionListView.incrementalRows || !searchTerm || !!searchRow)
+            readonly property var rowData: searchRow && searchRow.regionChildren.length !== baseRow.regionChildren.length ?
+              searchRow : baseRow
+            visible: includeRow
+            region: rowData ? rowData.region : null
+            regionCountry: rowData ? rowData.regionCountry : ""
+            regionChildren: rowData ? rowData.regionChildren : []
             portForwardEnabled: regionListView.portForwardEnabled
             obfuscationMode: regionListView.obfuscationMode
             serviceLocations: regionListView.serviceLocations
@@ -247,6 +278,7 @@ Rectangle {
             highlightColumn: regionListView.highlightColumn
             onRegionSelected: regionListView.regionSelected(locationId)
             onFocusCell: mouseFocusCell(row, keyColumn)
+            onSubregionItemsChanged: Qt.callLater(regionListView.refreshRegionRows)
           }
         }
       }
@@ -435,8 +467,8 @@ Rectangle {
     return false
   }
 
-  function matchesSearchTerm(value) {
-    return value.toLowerCase().indexOf(searchTerm.toLowerCase()) >= 0
+  function matchesSearchTerm(value, term) {
+    return value.toLowerCase().indexOf(term) >= 0
   }
 
   // Filter the 'dedicatedIpLocations' array from DaemonState, which is an array
@@ -457,7 +489,7 @@ Rectangle {
     // Filter by the search term if present
     if(searchTerm) {
       filteredDedicatedIps = filteredDedicatedIps.filter(function(dip) {
-        return matchesSearchTerm(Client.getRegionAutoName(dip.id))
+        return matchesSearchTerm(Client.getRegionAutoName(dip.id), searchTerm.toLowerCase())
       })
     }
 
@@ -471,9 +503,9 @@ Rectangle {
   // - Single regions or regions in a group are included if the region name
   //   contains the search string
   // - An entire group is included if the group name contains the search string
-  function filterCountryLocations() {
+  function filterCountryLocations(term) {
     var countries = Daemon.state.groupedLocations
-    if(!searchTerm && !regionFilter)
+    if(!term && !regionFilter)
       return countries
 
     var filteredCountries = []
@@ -497,18 +529,18 @@ Rectangle {
       // For single-region countries, don't look at the city name (nested name),
       // since we do not display it.
       if(!Daemon.state.shouldNestCountry(countries[i].code)) {
-        if(matchesSearchTerm(Client.getRegionCountryName(filteredLocations[0].id)))
+        if(matchesSearchTerm(Client.getRegionCountryName(filteredLocations[0].id), term))
           filteredCountries.push({code: countries[i].code, locations: filteredLocations})
       }
       // The country contains more than one region.  If the country name
       // matches, include everything.
-      else if(matchesSearchTerm(Client.getCountryName(countries[i].code)))
+      else if(matchesSearchTerm(Client.getCountryName(countries[i].code), term))
         filteredCountries.push({code: countries[i].code, locations: filteredLocations})
       // The country has more than one region, and the country name doesn't
       // match.  Filter the individual regions.
       else {
         var filteredRegions = filteredLocations.filter(function(loc) {
-          return matchesSearchTerm(Client.getRegionNestedName(loc.id))
+          return matchesSearchTerm(Client.getRegionNestedName(loc.id), term)
         })
         // If at least one region matched, include the country with the filtered
         // regions
@@ -529,10 +561,14 @@ Rectangle {
   }
 
   function sortLocations(locations) {
-    var sortedLocations = locations.slice()
+    if(locations.length < 2)
+      return locations
+
+    var sortedLocations = locations.map(function(location) {
+      return {location: location, name: Client.getRegionAutoName(location.id).toLowerCase()}
+    })
     sortedLocations.sort(function(first, second) {
-      var nameComp = localeCompareRegions(Client.getRegionAutoName(first.id).toLowerCase(),
-                            Client.getRegionAutoName(second.id).toLowerCase())
+      var nameComp = localeCompareRegions(first.name, second.name)
       if(nameComp !== 0)
         return nameComp
       // For dedicated IP regions, the names could be exactly the same if the
@@ -542,9 +578,9 @@ Rectangle {
       //
       // If this somehow happens for regions that aren't dedicated IP regions,
       // this won't do anything (both will be empty strings).
-      return localeCompareRegions(first.dedicatedIp, second.dedicatedIp)
+      return localeCompareRegions(first.location.dedicatedIp, second.location.dedicatedIp)
     })
-    return sortedLocations
+    return sortedLocations.map(function(entry) { return entry.location })
   }
 
   // Sort the (possibly filtered) country locations by name.
@@ -552,17 +588,16 @@ Rectangle {
     // Sort the country groups by either the country name or single-region name.
     // Sort a copy of the array because this could be the actual array from
     // DaemonState.
-    countries = countries.slice()
+    countries = countries.map(function(country) {
+      return {code: country.code, locations: country.locations, name: countrySortName(country)}
+    })
     countries.sort(function(first, second) {
-      return localeCompareRegions(countrySortName(first), countrySortName(second))
+      return localeCompareRegions(first.name, second.name)
     })
 
     // Sort each country's regions
     for(var i=0; i<countries.length; ++i) {
-      // Create new country objects, because these could still be the actual
-      // objects from DaemonState.  sortLocations() creates a new array with the
-      // sorted locations.
-      countries[i] = {code: countries[i].code, locations: sortLocations(countries[i].locations)}
+      countries[i].locations = sortLocations(countries[i].locations)
     }
 
     return countries
@@ -620,9 +655,8 @@ Rectangle {
   // - regionCountry: country code for the group or location
   // - regionChildren: array of {subregion: <Location>} objects for a country
   //   group, or empty array for a single region
-  property var displayRegionsArray: {
-    // Get the filtered country locations
-    var countries = filterCountryLocations()
+  function getRegionRows(term) {
+    var countries = filterCountryLocations(term)
 
     // If sorting by name, re-sort the countries and their locations.
     // (If sorting by latency, Daemon has already sorted them.)
@@ -631,6 +665,21 @@ Rectangle {
 
     // Build the actual model into a list with children
     return buildRegionArray(countries)
+  }
+
+  readonly property var allRegionRows: getRegionRows("")
+  onAllRegionRowsChanged: {
+    while(regionSlots.count > allRegionRows.length)
+      regionSlots.remove(regionSlots.count - 1)
+  }
+  readonly property var displayRegionsArray: searchTerm ? getRegionRows(searchTerm.toLowerCase()) : allRegionRows
+  readonly property var searchRegionRows: {
+    let result = {}
+    if(incrementalRows && searchTerm) {
+      for(const row of displayRegionsArray)
+        result[row.regionCountry] = row
+    }
+    return result
   }
 
   // Build a flat tabular representation of the contents that we use for
@@ -659,11 +708,15 @@ Rectangle {
   // KeyUtil.seekChoiceByKey() algorithm (note that the sense of the parameter
   // is important for this - it acts like a 'disabled' flag, so navigable
   // choices must have 'false').
+  property int regionRowsRevision: 0
+
+  function refreshRegionRows() {
+    ++regionRowsRevision
+  }
+
   property var accessibilityTable: {
-    // This calculation depends on regionRepeater.children - itemAt() does not
-    // add this dependency.
-    var childrenDependency = regionsRepeater.children
-    var dipDependency = dedicatedIpsRepeater.children
+    // Async delegates can become available after the repeater count changes.
+    var rowsDependency = regionRowsRevision
 
     var table = []
 
@@ -697,7 +750,7 @@ Rectangle {
 
     for(i=0; i<regionsRepeater.count; ++i) {
       var regionItem = regionsRepeater.itemAt(i)
-      if(!regionItem)
+      if(!regionItem || !regionItem.includeRow)
         continue
 
       if(regionItem.regionChildren.length > 0) {
@@ -711,25 +764,25 @@ Rectangle {
 
         for(var j=0; j<regionItem.regionChildren.length; ++j) {
           var subregion = regionItem.regionChildren[j].subregion
-          var subregionLoc = Daemon.state.availableLocations[subregion.id]
+          var subregionItem = regionItem.getSubregionItem(j)
           table.push({country: regionItem.regionCountry,
                       location: subregion.id,
                       level: 1,
                       expanded: false,
                       buried: countryCollapsed,
-                      display: subregionLoc ? Client.getRegionNestedName(subregionLoc.id) : subregion.id,
-                      regionItem: regionItem.getSubregionItem(j)})
+                      display: subregionItem ? subregionItem.label : subregion.id,
+                      regionItem: subregionItem})
         }
       }
-      else {
+      else if(regionItem.region) {
         // Single location
         var regionId = regionItem.region.id
-        var regionLoc = Daemon.state.availableLocations[regionId]
+        var singleRegionItem = regionItem.getRegionItem()
         table.push({country: regionItem.regionCountry,
                     location: regionId,
                     level: 0, expanded: false, buried: false,
-                    display: regionLoc ? Client.getRegionAutoName(regionLoc.id) : regionId,
-                    regionItem: regionItem.getRegionItem()})
+                    display: singleRegionItem ? singleRegionItem.label : regionId,
+                    regionItem: singleRegionItem})
       }
     }
 
@@ -777,13 +830,19 @@ Rectangle {
       cols.push({ property: "accFavoriteCell", column: favoriteColumn })
     return cols
   }
-  NativeAcc.Table.rows: {
+  // Rebuild the native table once after the repeaters finish updating their rows.
+  property var accessibleRows: []
+  NativeAcc.Table.rows: accessibleRows
+  onAccessibilityTableChanged: Qt.callLater(updateAccessibleRows)
+  Component.onCompleted: Qt.callLater(updateAccessibleRows)
+
+  function updateAccessibleRows() {
     var tblRows = []
     var accRow
     var accTable = accessibilityTable
     var rowId
     for(var i=0; i<accTable.length; ++i) {
-      if(!accTable[i].buried) {
+      if(!accTable[i].buried && accTable[i].regionItem) {
         accRow = accTable[i]
         rowId = accRow.country + '/' + accRow.location
 
@@ -796,7 +855,7 @@ Rectangle {
       }
     }
 
-    return tblRows
+    accessibleRows = tblRows
   }
 
   NativeAcc.Table.navigateRow: {

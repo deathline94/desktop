@@ -55,7 +55,7 @@ Item {
   // The subregions, as an array of objects with:
   // - subregion: The ServerLocation for this region
   // For a single region, this is an empty array
-  property var regionChildren
+  property var regionChildren: []
   // Configuration properties forwarded from RegionListView
   property var serviceLocations
   property bool portForwardEnabled
@@ -79,6 +79,7 @@ Item {
   // Includes the row and cell that were clicked
   // Emitted for any click on the row (region or favorite parts)
   signal focusCell(var row, int keyColumn)
+  signal subregionItemsChanged()
 
   // Get the RegionRowBase for the delegate's "main region" - either the country
   // if this is a country group, or the single region otherwise.
@@ -111,9 +112,9 @@ Item {
     anchors.right: parent.right
     height: countryHeight
 
-    label: hasSubRegions ? Client.getCountryName(regionCountry) : Client.getRegionAutoName(region.id)
+    label: hasSubRegions ? Client.getCountryName(regionCountry) : region ? Client.getRegionAutoName(region.id) : ""
     labelTextPx: Theme.regions.labelTextPx
-    showLatency: !hasSubRegions && !region.offline
+    showLatency: !!region && !hasSubRegions && !region.offline
     latency: {
       if(region && Util.isFiniteNumber(region.latency))
         return region.latency
@@ -131,7 +132,7 @@ Item {
       if(!regionDelegate.portForwardEnabled)
         return false  // PF not enabled, do not show indicators
       if(region)
-        return !region.portForward
+        return !!region && !region.portForward
       // For a group, the group supports PF if any subregion supports PF
       for(var i=0; i<regionChildren.length; ++i) {
         if(regionChildren[i].subregion.portForward)
@@ -227,6 +228,8 @@ Item {
     Repeater {
       id: subregionsRepeater
       model: regionChildren
+      onItemAdded: regionDelegate.subregionItemsChanged()
+      onItemRemoved: regionDelegate.subregionItemsChanged()
 
       delegate: RegionRowBase {
         // The ServerLocation object for this location

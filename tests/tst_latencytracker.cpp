@@ -135,7 +135,10 @@ MeasurementSplitter::MeasurementSplitter(LatencyBatch &batch)
 void MeasurementSplitter::onNewMeasurements(const LatencyTracker::Latencies &measurements)
 {
     for(const auto &measurement : measurements)
-        emit newMeasurement(measurement.first, measurement.second);
+    {
+        if(measurement.second)
+            emit newMeasurement(measurement.first, *measurement.second);
+    }
 }
 
 class tst_latencytracker : public QObject
@@ -291,6 +294,24 @@ private slots:
         QCOMPARE(measurementSpy.size(), MockPingServerCount);
     }
 
+#if defined(Q_OS_WIN)
+    void windowsLatencyExcludesEventLoopDelay()
+    {
+        auto pBatch{new LatencyBatch{_mockServers.mockPingLocations(), this}};
+        QSignalSpy measurementSpy{pBatch, &LatencyBatch::newMeasurements};
+        QTest::qSleep(100);
+
+        QVERIFY(measurementSpy.wait());
+        auto measurements = qvariant_cast<LatencyTracker::Latencies>(measurementSpy.takeFirst().front());
+        QCOMPARE(measurements.size(), std::size_t{MockPingServerCount});
+        for(const auto &measurement : measurements)
+        {
+            QVERIFY(measurement.second);
+            QVERIFY(*measurement.second < std::chrono::milliseconds{100});
+        }
+    }
+#endif
+
     // Verify that a LatencyBatch destroys itself correctly when none of the
     // addresses given are valid.  (It should be destroyed immediately, not after
     // the measurement timeout.)
@@ -345,8 +366,11 @@ private slots:
         //Wait until the object is destroyed
         destroySpy.wait(30000);
 
-        //No measurements should be emitted
-        QCOMPARE(measurementSpy.size(), 0);
+        QCOMPARE(measurementSpy.size(), 1);
+        auto measurements = qvariant_cast<LatencyTracker::Latencies>(measurementSpy.takeFirst().front());
+        QCOMPARE(measurements.size(), std::size_t{MockPingServerCount});
+        for(const auto &measurement : measurements)
+            QVERIFY(!measurement.second);
     }
 
     //Verify that equivalent IP addresses are found correctly

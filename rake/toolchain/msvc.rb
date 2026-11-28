@@ -24,6 +24,7 @@ class MsvcToolchain
         @qt = qt
         @mocPath = @qt.tool('moc')
         @rccPath = @qt.tool('rcc')
+        @qmlcachegenPath = @qt.tool('qmlcachegen')
 
         @msvcRoot = locateVisualStudio
         puts "Found VS: #{@msvcRoot}"
@@ -270,6 +271,34 @@ class MsvcToolchain
             '-o', outputFile
         ]
        Util.shellRun winJoinArgs(params)
+    end
+
+    # Compile one QML/JS resource file to a C++ cached unit with the Qt Quick
+    # Compiler.  resourcePath is the file's path in the resource system
+    # ('/components/...'), it identifies the unit to the QML engine at runtime.
+    def qmlcachegenCompile(sourceFile, outputFile, resourcePath)
+        params = [
+            @qmlcachegenPath,
+            '--resource-path', resourcePath,
+            '-o', outputFile,
+            sourceFile
+        ]
+        Util.shellRun winJoinArgs(params)
+    end
+
+    # Generate the loader that registers the cached QML units with the QML
+    # engine.  listFile lists the resource paths of all compiled files, one
+    # per line.  The output file name must end in 'qmlcache_loader.cpp', and
+    # resourceName must differ from the rcc resource name to avoid duplicate
+    # qInitResources_ symbols.
+    def qmlcachegenLoader(listFile, outputFile, resourceName)
+        params = [
+            @qmlcachegenPath,
+            '--resource-name', resourceName,
+            '-o', outputFile,
+            '@' + listFile
+        ]
+        Util.shellRun winJoinArgs(params)
     end
 
     class MakedepWriter

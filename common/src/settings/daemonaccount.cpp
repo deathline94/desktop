@@ -19,11 +19,68 @@
 #include "../common.h"
 #include "daemonaccount.h"
 
+#ifdef Q_OS_WIN
+#include <kapps_core/src/winapi.h>
+#include <dpapi.h>
+#include <memory>
+#pragma comment(lib, "crypt32.lib")
+
+namespace
+{
+    DATA_BLOB dataBlob(QByteArray &data)
+    {
+        return {static_cast<DWORD>(data.size()), reinterpret_cast<BYTE *>(data.data())};
+    }
+}
+
+bool DaemonAccount::rememberPassword(const QString &username, const QString &password)
+{
+    QByteArray utf8 = password.toUtf8();
+    auto input = dataBlob(utf8);
+    QByteArray accountId = username.toUtf8();
+    auto entropy = dataBlob(accountId);
+    DATA_BLOB encrypted{};
+    // Scope decryption to the service's Windows identity and bind it to the PIA account.
+    const bool saved = ::CryptProtectData(&input, nullptr, &entropy, nullptr, nullptr,
+                                         CRYPTPROTECT_UI_FORBIDDEN, &encrypted);
+    ::SecureZeroMemory(input.pbData, input.cbData);
+    if(!saved)
+        return false;
+
+    std::unique_ptr<BYTE, decltype(&::LocalFree)> owner{encrypted.pbData, ::LocalFree};
+    protectedLogin(QString::fromLatin1(QByteArray::fromRawData(
+        reinterpret_cast<const char *>(encrypted.pbData), encrypted.cbData).toBase64()));
+    return true;
+}
+
+QString DaemonAccount::rememberedPassword() const
+{
+    const auto &stored = protectedLogin();
+    if(stored.isEmpty())
+        return {};
+
+    QByteArray encrypted = QByteArray::fromBase64(stored.toLatin1());
+    auto input = dataBlob(encrypted);
+    QByteArray accountId = username().toUtf8();
+    auto entropy = dataBlob(accountId);
+    DATA_BLOB clear{};
+    if(!::CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr,
+                             CRYPTPROTECT_UI_FORBIDDEN, &clear))
+        return {};
+
+    std::unique_ptr<BYTE, decltype(&::LocalFree)> owner{clear.pbData, ::LocalFree};
+    QString password = QString::fromUtf8(reinterpret_cast<const char *>(clear.pbData), clear.cbData);
+    ::SecureZeroMemory(clear.pbData, clear.cbData);
+    return password;
+}
+#endif
+
 const std::unordered_set<QString> &DaemonAccount::sensitiveProperties()
 {
     static const std::unordered_set<QString> _sensitiveProperties
     {
         QStringLiteral("password"),
+        QStringLiteral("protectedLogin"),
         QStringLiteral("token"),
         QStringLiteral("openvpnUsername"),
         QStringLiteral("openvpnPassword"),

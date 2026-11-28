@@ -42,6 +42,9 @@
 #include <kapps_net/src/firewallparams.h>
 
 #include <QCoreApplication>
+#ifdef Q_OS_WIN
+#include <QElapsedTimer>
+#endif
 #include <QHash>
 #include <QSet>
 #include <QTimer>
@@ -315,6 +318,9 @@ protected:
     // Apply a token recieved client-side via a piavpn:login URI
     Async<void> RPC_setToken(const QString& token);
     Async<void> RPC_login(const QString& username, const QString& password);
+#ifdef Q_OS_WIN
+    Async<void> RPC_loginRemembered(const QString &username, const QString &password);
+#endif
     // Retry a login after we were unable to reach the API (in the "API
     // unreachable" state).  The client can't access the stored account password
     // in this state, so it must explicitly ask the daemon to retry with the
@@ -438,6 +444,14 @@ private:
     void onNetworksChanged(const std::vector<NetworkConnection> &networks);
 
     void refreshAccountInfo();
+    Async<void> loginWithPassword(const QString &username, const QString &password, bool remember);
+    Async<QString> requestSessionToken(const QString &username, const QString &password);
+    void applySessionToken(const QString &token, const QJsonObject &account);
+#ifdef Q_OS_WIN
+    void recoverSession(const QString &previousToken, const QString &password);
+    void scheduleSessionRecoveryRetry(std::chrono::milliseconds minDelay = {});
+    void clearSessionRecoveryRetry();
+#endif
     // Update the DIP OpenVPN ports in the state from the DIP port settings and
     // the DIP port choices
     void updateDedicatedIpPorts();
@@ -595,6 +609,11 @@ protected:
     QTimer _serializationTimer;
 
     QTimer _accountRefreshTimer;
+#ifdef Q_OS_WIN
+    QTimer _sessionRecoveryRetryTimer;
+    int _sessionRecoveryRetryAttempt{0};
+    QElapsedTimer _lastAuthErrorRefresh;
+#endif
     QTimer _dedicatedIpRefreshTimer;
 
     QTimer _checkForAppMessagesTimer;
@@ -605,6 +624,7 @@ protected:
     // complete with an error when it's aborted - this is an RPC result so it
     // still needs to return an error.
     Async<AbortableTask<void>> _pLoginRequest;
+    Async<AbortableTask<void>> _pAccountRefresh;
 
     // Ongoing attempt to get the VPN IP address.  This can retry for a long
     // time, so we discard it if we leave the Connected state.

@@ -55,6 +55,11 @@ public:
     JsonField(QString, username, {})
     // The PIA password (to be replaced with an auth token instead)
     JsonField(QString, password, {})
+#ifdef Q_OS_WIN
+    JsonField(QString, protectedLogin, {})
+    bool rememberPassword(const QString &username, const QString &password);
+    QString rememberedPassword() const;
+#endif
     // The PIA authentication token (replaces the password)
     JsonField(QString, token, {}, validateToken)
 

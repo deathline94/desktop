@@ -42,6 +42,8 @@ QtObject {
   readonly property var connectedServer: NativeDaemon.state.connectedServer
   readonly property var availableLocations: NativeDaemon.state.availableLocations
   readonly property var regionsMetadata: NativeDaemon.state.regionsMetadata
+  readonly property var regionDisplays: regionsMetadata.regionDisplays || ({})
+  readonly property var countryDisplays: regionsMetadata.countryDisplays || ({})
   readonly property var groupedLocations: NativeDaemon.state.groupedLocations
   readonly property var dedicatedIpLocations: NativeDaemon.state.dedicatedIpLocations
   readonly property var openvpnUdpPortChoices: NativeDaemon.state.openvpnUdpPortChoices
@@ -128,7 +130,7 @@ QtObject {
   }
 
   function getRegionDisplay(regionId) {
-    return regionsMetadata.regionDisplays && regionsMetadata.regionDisplays[regionId]
+    return regionDisplays[regionId]
   }
 
   // Get a region's country code - used to show flags
@@ -138,8 +140,7 @@ QtObject {
   }
 
   function getCountryDisplay(countryCode) {
-    return regionsMetadata.countryDisplays &&
-      regionsMetadata.countryDisplays[countryCode]
+    return countryDisplays[countryCode]
   }
 
   function getRegionCountryDisplay(regionId) {

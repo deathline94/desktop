@@ -33,13 +33,12 @@ FocusScope {
   id: tabLayout
 
   property var pages
+  property bool loadPages: true
   // Function used to translate page titles (called with page's ID)
   property var pageTitleFunc
   // Function used to translate page headings (called with page's ID)
   property var pageHeadingFunc
   anchors.fill: parent
-  implicitWidth: Theme.settings.vbarWidth + Theme.settings.vbarContentLeftMargin + Theme.settings.contentWidth + Theme.settings.vbarContentRightMargin
-  implicitHeight: Theme.settings.headingHeight + Theme.settings.vbarContentTopMargin + Theme.settings.contentHeight + Theme.settings.vbarContentBottomMargin
   readonly property int menuLeftMargin: 35
 
   // Get the current page - used by SettingsWindow to invoke actions on some
@@ -199,7 +198,7 @@ FocusScope {
               source: "../pages/" + modelData.component
               width: parent.width
               height: parent.height
-              active: visible
+              active: visible && tabLayout.loadPages
             }
           }
           Layout.fillWidth: true

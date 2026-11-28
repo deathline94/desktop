@@ -378,6 +378,11 @@ void ServiceQuality::sendBatch()
 bool ServiceQuality::storeEvent(EventType type, VpnProtocol protocol,
                                 ConnectionSource source)
 {
+    // Telemetry removed in this fork: service-quality events are sent with
+    // account auth and are linkable to the user, so never collect them.
+    static const bool telemetryRemoved = true;
+    if(telemetryRemoved)
+        return false;
     if(!_enabled)
         return false; // Ignore the event
     // ServiceQuality always ensures that qualityAggId() is set if and only if

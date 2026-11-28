@@ -28,6 +28,7 @@ import PIA.Error 1.0
 import PIA.FlexValidator 1.0
 import PIA.BrandHelper 1.0
 import PIA.NativeHelpers 1.0
+import PIA.NativeAcc 1.0 as NativeAcc
 
 FocusScope {
   // Whether we display an error, and if we do, what error it is.
@@ -122,7 +123,8 @@ FocusScope {
       currentTime = 0
 
       // We trim off any errant newlines from password (usually introduced by copy/paste)
-      Daemon.login(loginInput.text, passwordInput.text.replace(/\n+$/, ''), function(error) {
+      const signIn = rememberLogin.visible && rememberLogin.checked ? Daemon.loginRemembered : Daemon.login
+      signIn(loginInput.text, passwordInput.text.replace(/\n+$/, ''), function(error) {
         if (error) {
           // Failure - creds were not valid (or we couldn't communicate
           // with the daemon, etc.)
@@ -282,11 +284,25 @@ FocusScope {
             masked: true
           }
 
+          CheckBox {
+            id: rememberLogin
+            visible: Qt.platform.os === 'windows'
+            checked: true
+            anchors.top: passwordInput.bottom
+            anchors.left: passwordInput.left
+            text: uiTr("Remember my login on this PC")
+            palette.windowText: Theme.login.inputTextColor
+            NativeAcc.CheckButton.name: text
+            NativeAcc.CheckButton.checked: checked
+            NativeAcc.CheckButton.onActivated: toggle()
+            enabled: !loginInProgress
+          }
+
           LoginButton {
             id: lb
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: passwordInput.bottom
-            anchors.topMargin: 20
+            anchors.top: rememberLogin.visible ? rememberLogin.bottom : passwordInput.bottom
+            anchors.topMargin: rememberLogin.visible ? 4 : 20
             loginEnabled: hasValidInput
             loginWorking: loginInProgress
             onTriggered: login()

@@ -38,20 +38,11 @@ import "./pages"
 SecondaryWindow {
   id: settings
 
-  // The Settings window's size is determined by its content (it can depend on
-  // the size of translations), but the content is unloaded when the window
-  // isn't shown.
-  //
-  // When the content is loaded, use the content's size.  This happens in the
-  // right order when the window is shown, the initial "dummy" size isn't
-  // displayed.
-  //
-  // When the content is unloaded, remember the last size it reported.  This
-  // _is_ important to preserve the window size as it's being hidden; if we
-  // reverted to a dummy size when the content was unloaded, the dummy size
-  // would be visible during the "close" animation from the window manager.
-  contentLogicalWidth: 200
-  contentLogicalHeight: 200
+  // Size the window before its tabs finish loading.
+  contentLogicalWidth: Theme.settings.vbarWidth + Theme.settings.vbarContentLeftMargin +
+                       Theme.settings.contentWidth + Theme.settings.vbarContentRightMargin
+  contentLogicalHeight: Theme.settings.headingHeight + Theme.settings.vbarContentTopMargin +
+                        Theme.settings.contentHeight + Theme.settings.vbarContentBottomMargin
 
   // The "dedicated IP" page currently is shown based on a feature toggle, or
   // if any dedicated IPs have already been added.
@@ -209,26 +200,22 @@ SecondaryWindow {
   title: uiTr("Settings")
 
   color: Theme.settings.backgroundColor
+  persistGraphicsResources: Qt.platform.os === 'windows'
 
   // Show the settings window.  Used by the header menu and tray icon menu.
   function showSettings() {
     open()
   }
 
-  function updateWindowSize() {
-    if(tabLayout.item) {
-      settings.contentLogicalWidth = tabLayout.item.implicitWidth
-      settings.contentLogicalHeight = tabLayout.item.implicitHeight
-    }
-  }
+  property bool openingDriverReinstall: false
+  property bool keepTabLayout: false
   Component {
     id: vbarComponent
     VerticalTabLayout {
       pages: settings.pages
       pageTitleFunc: getPageTitle
       pageHeadingFunc: getHeadingTitle
-      onImplicitWidthChanged: settings.updateWindowSize()
-      onImplicitHeightChanged: settings.updateWindowSize()
+      loadPages: settings.visible || settings.positioningForShow
     }
   }
 
@@ -237,8 +224,22 @@ SecondaryWindow {
     sourceComponent: vbarComponent
     width: parent.width
     height: parent.height
-    active: settings.visible || settings.positioningForShow
-    onItemChanged: settings.updateWindowSize()
+    active: settings.visible || settings.positioningForShow || settings.keepTabLayout
+    asynchronous: Qt.platform.os === 'windows' && !settings.openingDriverReinstall
+    onLoaded: {
+      settings.keepTabLayout = Qt.platform.os === 'windows'
+      if(asynchronous && settings.visible && !alertDialogLoader.active) {
+        let firstFocus = item.nextItemInFocusChain(true)
+        if(firstFocus)
+          firstFocus.forceActiveFocus(Qt.ActiveWindowFocusReason)
+      }
+    }
+  }
+
+  BusyIndicator {
+    anchors.centerIn: parent
+    visible: tabLayout.status === Loader.Loading
+    running: visible
   }
 
   Component {
@@ -299,10 +300,16 @@ SecondaryWindow {
     }
 
     function startDriverReinstall(driverName) {
-      settings.showPage('help')
-      let helpPage = tabLayout.item && tabLayout.item.getCurrentPage()
-      if(helpPage)
-        helpPage.startDriverReinstall(driverName)
+      settings.openingDriverReinstall = true
+      try {
+        settings.showPage('help')
+        let helpPage = tabLayout.item && tabLayout.item.getCurrentPage()
+        if(helpPage)
+          helpPage.startDriverReinstall(driverName)
+      }
+      finally {
+        settings.openingDriverReinstall = false
+      }
     }
 
     function onReinstallTapAdapter() {

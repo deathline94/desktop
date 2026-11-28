@@ -38,7 +38,6 @@ DashboardPositioner {
   property int dashAnimatingHeight
   // Vertical offset to apply for the slide animation.  DashboardPopup animates
   // this during its show / hide transitions.
-  property real slideOffset
 
   // Padding between dashboard window / dashboard wrapper (for drop shadow)
   property int windowPadding
@@ -151,33 +150,6 @@ DashboardPositioner {
   }
   readonly property int wrapperHeight: dashActualHeight
 
-  readonly property int directedSlideXOffset: {
-    switch(showDirection)
-    {
-      default:
-      case directions.down:
-      case directions.up:
-        return 0
-      case directions.right:
-        return -slideOffset
-      case directions.left:
-        return slideOffset
-    }
-  }
-  readonly property int directedSlideYOffset: {
-    switch(showDirection)
-    {
-      default:
-      case directions.down:
-        return -slideOffset
-      case directions.up:
-        return slideOffset
-      case directions.right:
-      case directions.left:
-        return 0
-    }
-  }
-
   // We set a window mask on the outer window to clip off the transparent area,
   // so cursor events pass through them.
   //
@@ -226,10 +198,10 @@ DashboardPositioner {
     var clipWidth = windowWidth
 
     // When shaping with the window mask, offset the window mask to match the
-    // dashboard content - apply the slide and padding
+    // dashboard content by accounting for the padding.
     if(shapeWithMask) {
-      clipX += directedSlideXOffset + windowPadding
-      clipY += directedSlideYOffset + windowPadding
+      clipX += windowPadding
+      clipY += windowPadding
       clipWidth -= 2*windowPadding
       clipHeight -= 2*windowPadding
     }

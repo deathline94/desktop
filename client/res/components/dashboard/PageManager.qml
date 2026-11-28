@@ -49,13 +49,16 @@ Item {
   // when not needed, and in practice the connect page always determines the
   // max. height.
   property int maxPageHeight: connectPage.maxPageHeight
-  readonly property string backButtonDescription: getCurrentPage().backButtonDescription || ""
-  readonly property var backButtonFunction: getCurrentPage().backButtonFunction
+  readonly property string backButtonDescription: loadingRegions ?
+    uiTranslate("RegionPage", "Back to Connect page") : getCurrentPage().backButtonDescription || ""
+  readonly property var backButtonFunction: loadingRegions ? backFromRegions : getCurrentPage().backButtonFunction
 
   // Provide ConnectPage.clipRightExtend when it's the active page
   readonly property real clipRightExtend: getCurrentPage().clipRightExtend || 0
 
   readonly property int offScreenOffset: parent.width + 10
+  readonly property bool animatePageSlide: Qt.platform.os !== 'windows' &&
+                                           manager.Window.window && manager.Window.window.visible
 
   readonly property var pageIndices: ({
     login: 0,
@@ -64,6 +67,18 @@ Item {
   })
 
   property int currentPageIdx: pageIndices.login
+  readonly property bool loadingRegions: currentPageIdx === pageIndices.region && !regionPageLoader.item
+  property bool waitingForRegionPage: false
+
+  function backFromRegions() {
+    setPage(pageIndices.connect)
+  }
+
+  function enterPage(page) {
+    page.focus = true
+    if(page.onEnter)
+      page.onEnter()
+  }
 
   function pageXOffset(pageIndex) {
     // Page is to the left of the current page
@@ -82,25 +97,22 @@ Item {
       currentPage.beforeExit()
     }
 
+    if(currentPageIdx === pageIndices.region && pageIndex !== pageIndices.region && regionPageLoader.asynchronous) {
+      regionPageLoader.keepWarm = !!regionPageLoader.item
+      if(regionPageLoader.keepWarm)
+        regionCacheExpiry.restart()
+    }
+    if(pageIndex === pageIndices.region)
+      regionCacheExpiry.stop()
+
     console.info("Change page from " + currentPageIdx + " to " + pageIndex)
     currentPageIdx = pageIndex
-    // Focus the new page - although the old page will be hidden, apparently Qt
-    // would still allow it to have focus.
-    // Pages are FocusScopes, so this preserves the specific focused control
-    // within each page, etc.
-    var nextPage = getCurrentPage()
-    nextPage.focus = true
-    if(nextPage.onEnter) {
-      nextPage.onEnter()
-    }
+    waitingForRegionPage = loadingRegions
+    if(!waitingForRegionPage)
+      enterPage(getCurrentPage())
   }
 
-  // Get the current page - used to hook up some properties that always refer
-  // to the "current page" (back button, page sizing, etc.).
-  //
-  // Since some pages are only loaded when active, we can't provide a general
-  // accessor to get the page for any index.  We can always get the current
-  // page, because dynamic pages are always loaded when they're current.
+  // Use the Connect page's size until a dynamic page is ready.
   function getCurrentPage() {
     switch(currentPageIdx) {
       case pageIndices.login:
@@ -133,7 +145,7 @@ Item {
       SmoothedAnimation {
         duration: 400
       }
-      enabled: manager.Window.window && manager.Window.window.visible
+      enabled: manager.animatePageSlide
     }
 
     visible: isPageVisible(x)
@@ -158,18 +170,14 @@ Item {
       SmoothedAnimation {
         duration: 400
       }
-      enabled: manager.Window.window && manager.Window.window.visible
+      enabled: manager.animatePageSlide
     }
 
     visible: isPageVisible(x)
   }
 
-  // The region page is loaded only when active.  This page consumes a lot of
-  // memory and also can cause a lot of heap thrashing as updates to regions
-  // come in from the daemon (which can happen a lot as latencies are updated).
-  //
-  // This page also isn't active very often, usually it's opened and then
-  // quickly used/closed.
+  // Build the Windows region picker over multiple frames, and keep it briefly
+  // when going back so another visit can reuse its rows.
   //
   // Loaders always ensure that the loader and its loaded item are the same
   // size (if the loader is positioned, it sizes the item to the loader;
@@ -178,6 +186,8 @@ Item {
   // for the real region page whether or not it is actually loaded.
   Loader {
     id: regionPageLoader
+    property bool keepWarm: false
+    asynchronous: Qt.platform.os === 'windows'
     width: parent.width
     anchors.top: parent.top
     anchors.bottom: parent.bottom
@@ -187,15 +197,33 @@ Item {
       SmoothedAnimation {
         duration: 400
       }
-      enabled: manager.Window.window && manager.Window.window.visible
+      enabled: manager.animatePageSlide
     }
 
     visible: isPageVisible(x)
-    active: visible || manager.currentPageIdx === manager.pageIndices.region
+    active: visible || manager.currentPageIdx === manager.pageIndices.region || keepWarm
+    onLoaded: {
+      if(manager.waitingForRegionPage && manager.currentPageIdx === manager.pageIndices.region) {
+        manager.waitingForRegionPage = false
+        manager.enterPage(item)
+      }
+    }
 
     sourceComponent: Component {
       RegionPage {}
     }
+  }
+
+  Timer {
+    id: regionCacheExpiry
+    interval: 10000
+    onTriggered: regionPageLoader.keepWarm = false
+  }
+
+  BusyIndicator {
+    anchors.centerIn: parent
+    visible: manager.loadingRegions
+    running: visible
   }
 
   Component.onCompleted: {

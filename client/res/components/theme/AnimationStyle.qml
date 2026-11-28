@@ -20,5 +20,4 @@ import QtQuick 2.0
 QtObject {
     readonly property int normalDuration: 500
     readonly property int quickDuration: 250
-    readonly property int dashSlideAmount: 80
 }

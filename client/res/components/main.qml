@@ -176,6 +176,9 @@ QtObject {
   property var loaderCleanerConnections: Connections {
     target: LoaderCleaner
     function onCleanupTriggered() {
+      if(Qt.platform.os === 'windows' &&
+         (wSettings.visible || (dashboard.window && dashboard.window.visible)))
+        return
       cleanUpResources()
     }
   }

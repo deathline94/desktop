@@ -155,7 +155,9 @@ public:
     //
     // An empty string disables checking for updates.  Otherwise, this channel
     // is always checked and used to offer updates.
-    JsonField(QString, updateChannel, defaultReleaseChannelGA)
+    // Disabled in this fork: an official update would overwrite the fork, and
+    // update metadata also carries remote feature flags.
+    JsonField(QString, updateChannel, "")
     // The "Beta release" update channel from which we retrieve updates, such as
     // "beta", "qa_beta", etc.  As with updateChannel, can be any channel listed
     // in version metadata.
@@ -202,7 +204,6 @@ public:
 
     // Whether to obfuscate WireGuard with Amnezia.  When true, only servers
     // with obfuscation are used; when false, only vanilla WireGuard servers.
-    // Not supported on Windows - always treated as false there.
     JsonField(bool, wireguardObfuscation, false)
 
     // If no data is received for (wireguardPingTimeout/2) seconds, fire off a ping.
@@ -231,10 +232,10 @@ public:
     JsonField(int, successfulSessionCount, 0)
 
     // Set to false when user opts out, or finishes rating successfully.
-    JsonField(bool, ratingEnabled, true)
+    JsonField(bool, ratingEnabled, false)
 
     // Set to false when user opts out, or finishes rating successfully.
-    JsonField(bool, surveyRequestEnabled, true)
+    JsonField(bool, surveyRequestEnabled, false)
 
     // Keep track of the id of the last dismissed in-app message
     JsonField(quint64, lastDismissedAppMessageId, 0)

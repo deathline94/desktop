@@ -328,6 +328,11 @@ Daemon::Daemon(QObject* parent)
     _accountRefreshTimer.setInterval(msec(std::chrono::hours(1)));
     connect(&_accountRefreshTimer, &QTimer::timeout, this, &Daemon::refreshAccountInfo);
 
+#ifdef Q_OS_WIN
+    _sessionRecoveryRetryTimer.setSingleShot(true);
+    connect(&_sessionRecoveryRetryTimer, &QTimer::timeout, this, &Daemon::refreshAccountInfo);
+#endif
+
     _dedicatedIpRefreshTimer.setInterval(msec(dipRefreshFastInterval));
     connect(&_dedicatedIpRefreshTimer, &QTimer::timeout, this, &Daemon::refreshDedicatedIps);
 
@@ -455,6 +460,9 @@ Daemon::Daemon(QObject* parent)
     _methodRegistry->add(RPC_METHOD(emailLogin));
     _methodRegistry->add(RPC_METHOD(setToken));
     _methodRegistry->add(RPC_METHOD(login));
+#ifdef Q_OS_WIN
+    _methodRegistry->add(RPC_METHOD(loginRemembered));
+#endif
     _methodRegistry->add(RPC_METHOD(retryLogin));
     _methodRegistry->add(RPC_METHOD(logout));
     _methodRegistry->add(RPC_METHOD(downloadUpdate));
@@ -1497,26 +1505,73 @@ Async<void> Daemon::RPC_emailLogin(const QString &email)
 
 Async<void> Daemon::RPC_setToken(const QString &token)
 {
-    return loadAccountInfo({}, {}, token)
+    if(_pAccountRefresh && _pAccountRefresh->isPending())
+        _pAccountRefresh->abort({HERE, Error::Code::TaskRejected});
+    if(_pLoginRequest && _pLoginRequest->isPending())
+        _pLoginRequest->abort({HERE, Error::Code::TaskRejected});
+#ifdef Q_OS_WIN
+    clearSessionRecoveryRetry();
+#endif
+    _pLoginRequest = loadAccountInfo({}, {}, token)
             ->then(this, [=](const QJsonObject& account) {
-                _account.password({});
-                _account.token(token);
-                _account.openvpnUsername(token.left(token.length() / 2));
-                _account.openvpnPassword(token.right(token.length() - (token.length() / 2)));
-                _account.assign(account);
-                _account.loggedIn(true);
+#ifdef Q_OS_WIN
+                _account.protectedLogin({});
+#endif
+                applySessionToken(token, account);
                 // We're now logged in, apply automation rules if they already
                 // exist.
                 applyCurrentAutomationRule();
-            })
-            ->except(this, [](const Error& error) {
-                throw error;
-            });
+            }).abortable();
+    return _pLoginRequest;
 }
 
 Async<void> Daemon::RPC_login(const QString& username, const QString& password)
 {
+    return loginWithPassword(username, password, false);
+}
+
+#ifdef Q_OS_WIN
+Async<void> Daemon::RPC_loginRemembered(const QString &username, const QString &password)
+{
+    return loginWithPassword(username, password, true);
+}
+#endif
+
+Async<QString> Daemon::requestSessionToken(const QString &username, const QString &password)
+{
+    return _apiClient.postRetry(*_environment.getApiv2(), QStringLiteral("token"),
+        QJsonDocument({{QStringLiteral("username"), username},
+                       {QStringLiteral("password"), password}}))
+        ->then([](const QJsonDocument &json) {
+            const QString token = json[QLatin1String("token")].toString();
+            if(token.isEmpty() || !DaemonAccount::validateToken(token))
+                throw Error{HERE, Error::ApiBadResponseError};
+            return token;
+        });
+}
+
+void Daemon::applySessionToken(const QString &token, const QJsonObject &account)
+{
+#ifdef Q_OS_WIN
+    clearSessionRecoveryRetry();
+#endif
+    _account.password({});
+    _account.token(token);
+    _account.openvpnUsername(token.left(token.length() / 2));
+    _account.openvpnPassword(token.right(token.length() - (token.length() / 2)));
+    _account.assign(account);
+    _account.loggedIn(true);
+    _state.vpnSessionExpired(false);
+}
+
+Async<void> Daemon::loginWithPassword(const QString &username, const QString &password, bool remember)
+{
     mustBeAwake(); // If this runs, the system must be awake
+#ifdef Q_OS_WIN
+    clearSessionRecoveryRetry();
+#endif
+    if(_pAccountRefresh && _pAccountRefresh->isPending())
+        _pAccountRefresh->abort({HERE, Error::Code::TaskRejected});
     // If there's already an attempt, abort it before starting another,
     // otherwise they could overwrite each other's results.
     if(_pLoginRequest)
@@ -1528,31 +1583,30 @@ Async<void> Daemon::RPC_login(const QString& username, const QString& password)
 
     // Hang on to the login API result in _pLoginRequest so we can abort it if
     // we log out or log in.  We have to use an AbortableTask,
-    _pLoginRequest = _apiClient.postRetry(
-                *_environment.getApiv2(), QStringLiteral("token"),
-                QJsonDocument({
-                    { QStringLiteral("username"), username },
-                    { QStringLiteral("password"), password },
-                }))
-            ->then(this, [this, username, password](const QJsonDocument& json) {
-                QString token = json[QLatin1String("token")].toString();
-                if (token.isEmpty())
-                    throw Error(HERE, Error::ApiBadResponseError);
+    _pLoginRequest = requestSessionToken(username, password)
+            ->then(this, [this, username, password, remember](const QString &token) {
                 return loadAccountInfo({}, {}, token)
-                        ->then(this, [=](const QJsonObject& account) {
+                        ->then(this, [this, username, password, remember, token](const QJsonObject &account) {
+#ifdef Q_OS_WIN
+                            if(remember)
+                            {
+                                QString accountUser = account.value(QStringLiteral("username")).toString();
+                                if(accountUser.isEmpty())
+                                    accountUser = username;
+                                if(!_account.rememberPassword(accountUser, password))
+                                    throw Error{HERE, Error::Code::Unknown};
+                            }
+                            else
+                                _account.protectedLogin({});
+#endif
                             _account.username(username);
-                            _account.password({});
-                            _account.token(token);
-                            _account.openvpnUsername(token.left(token.length() / 2));
-                            _account.openvpnPassword(token.right(token.length() - (token.length() / 2)));
-                            _account.assign(account);
-                            _account.loggedIn(true);
+                            applySessionToken(token, account);
                             // We're now logged in, apply automation rules if
                             // they already exist.
                             applyCurrentAutomationRule();
                         });
             })
-            ->except(this, [this, username, password](const Error& error) {
+            ->except(this, [this, username, password, remember](const Error& error) {
                 resetAccountInfo();
                 if (error.code() == Error::ApiUnauthorizedError ||
                     error.code() == Error::ApiPaymentRequiredError ||
@@ -1565,6 +1619,12 @@ Async<void> Daemon::RPC_login(const QString& username, const QString& password)
                 _account.password(password);
                 _account.openvpnUsername(username);
                 _account.openvpnPassword(password);
+#ifdef Q_OS_WIN
+                if(remember)
+                    _account.rememberPassword(username, password);
+                else
+                    _account.protectedLogin({});
+#endif
                 _account.loggedIn(true);
                 // We're now logged in, apply automation rules if they already
                 // exist.
@@ -1589,12 +1649,21 @@ Async<void> Daemon::RPC_retryLogin()
         return Async<void>::reject({HERE, Error::Code::DaemonRPCNotLoggedIn});
     }
 
+#ifdef Q_OS_WIN
+    return loginWithPassword(_account.username(), _account.password(), !_account.protectedLogin().isEmpty());
+#else
     return RPC_login(_account.username(), _account.password());
+#endif
 }
 
 void Daemon::RPC_logout()
 {
     mustBeAwake(); // If this runs, the system must be awake
+#ifdef Q_OS_WIN
+    clearSessionRecoveryRetry();
+#endif
+    if(_pAccountRefresh && _pAccountRefresh->isPending())
+        _pAccountRefresh->abort({HERE, Error::Code::TaskRejected});
     // If we were still trying to log in, abort that attempt, otherwise we might
     // log back in after logging out.  In particular, this could happen if we
     // weren't able to get a token initially, used credential auth to connect,
@@ -1658,23 +1727,9 @@ void Daemon::RPC_clearSplitTunnelActivationFailed()
 
 Async<void> Daemon::RPC_submitRating(int rating)
 {
-    qDebug () << "Submitting Rating";
-    return _apiClient.postRetry(*_environment.getApiv2(),
-                QStringLiteral("rating"),
-                QJsonDocument(
-                    QJsonObject({
-                          { QStringLiteral("rating"), rating},
-                          { QStringLiteral("application"), QStringLiteral("desktop")},
-                          { QStringLiteral("platform"), UpdateChannel::platformName},
-                          { QStringLiteral("version"), QString::fromStdString(Version::semanticVersion())}
-                  })), ApiClient::tokenAuth(_account.token()))
-            ->then(this, [this](const QJsonDocument& json) {
-        Q_UNUSED(json);
-        qDebug () << "Submit rating request success";
-    })->except(this, [](const Error& error) {
-        qWarning () << "Submit rating request failed " << error.errorString();
-        throw error;
-    });
+    // Telemetry removed in this fork: do not send ratings to PIA.
+    Q_UNUSED(rating);
+    return Async<void>::resolve();
 }
 
 QJsonValue Daemon::RPC_inspectUwpApps(const QJsonArray &)
@@ -2405,6 +2460,17 @@ void Daemon::vpnError(const Error& error)
         case Error::Code::OpenVPNProxyError:
             _state.proxyUnreachable(QDateTime::currentMSecsSinceEpoch());
             break;
+        case Error::Code::WireguardAddKeyFailed:
+        case Error::Code::ApiUnauthorizedError:
+#ifdef Q_OS_WIN
+            if(_account.loggedIn() && !_account.token().isEmpty() &&
+               (!_lastAuthErrorRefresh.isValid() || _lastAuthErrorRefresh.elapsed() >= 30000))
+            {
+                _lastAuthErrorRefresh.restart();
+                refreshAccountInfo();
+            }
+#endif
+            break;
         default:
             break;
     }
@@ -2428,10 +2494,15 @@ void Daemon::newLatencyMeasurements(const LatencyTracker::Latencies &measurement
 
     for(const auto &measurement : measurements)
     {
-        newLatencies[measurement.first] = static_cast<double>(msec(measurement.second));
+        if(measurement.second)
+            newLatencies[measurement.first] = static_cast<double>(msec(*measurement.second));
+        else
+            newLatencies.erase(measurement.first);
     }
 
-    _data.modernLatencies(newLatencies);
+    if(newLatencies == _data.modernLatencies())
+        return;
+    _data.modernLatencies(std::move(newLatencies));
 
     // Rebuild the locations, including the grouped locations and location
     // choices, since the latencies changed
@@ -2800,20 +2871,32 @@ void Daemon::onNetworksChanged(const std::vector<NetworkConnection> &networks)
 
     queueApplyFirewallRules();
     _connection->updateNetwork(originalNetwork());
+#ifdef Q_OS_WIN
+    if(_sessionRecoveryRetryTimer.isActive() && originalNetwork().ipv4Valid())
+    {
+        _sessionRecoveryRetryTimer.stop();
+        refreshAccountInfo();
+    }
+#endif
 }
 
 void Daemon::refreshAccountInfo()
 {
     qInfo() << "Refreshing account info";
 
-    if (!_account.loggedIn())
+    if (!_account.loggedIn() || (_pLoginRequest && _pLoginRequest->isPending()) ||
+        (_pAccountRefresh && _pAccountRefresh->isPending()))
         return;
     if (_account.username().isEmpty() || (_account.token().isEmpty() && _account.password().isEmpty()))
         RPC_logout();
     else if (_account.token().isEmpty())
     {
         // Try to exchange username+password for a token.
+#ifdef Q_OS_WIN
+        loginWithPassword(_account.username(), _account.password(), !_account.protectedLogin().isEmpty())
+#else
         RPC_login(_account.username(), _account.password())
+#endif
                 ->notify(this, [this](const Error& error) {
                     if (error.code() == Error::ApiUnauthorizedError)
                     {
@@ -2824,10 +2907,25 @@ void Daemon::refreshAccountInfo()
     }
     else
     {
-        loadAccountInfo(_account.username(), _account.password(), _account.token())
-                ->notify(this, [this](const Error& error, const QJsonObject& account) {
+        const QString token = _account.token();
+        auto refresh = loadAccountInfo({}, {}, token);
+#ifdef Q_OS_WIN
+        refresh = refresh->except(this, [this, token](const Error &error) {
+            // A fresh request selects its own set of PIA API servers.
+            if(error.code() == Error::ApiUnauthorizedError)
+                return loadAccountInfo({}, {}, token);
+            return Async<QJsonObject>::reject(error);
+        });
+#endif
+        _pAccountRefresh = refresh->next(this, [this, token](const Error& error, const QJsonObject& account) {
+                    if(!_account.loggedIn() || _account.token() != token ||
+                       (_pLoginRequest && _pLoginRequest->isPending()))
+                        return;
                     if (!error)
                     {
+#ifdef Q_OS_WIN
+                        clearSessionRecoveryRetry();
+#endif
                         _account.assign(account);
 
                         // Refresh the expired state back from true to false.
@@ -2839,6 +2937,14 @@ void Daemon::refreshAccountInfo()
                     }
                     else if (error.code() == Error::ApiUnauthorizedError)
                     {
+#ifdef Q_OS_WIN
+                        const QString password = _account.rememberedPassword();
+                        if(!password.isEmpty())
+                        {
+                            recoverSession(token, password);
+                            return;
+                        }
+#endif
                         qWarning() << "The user's VPN session has expired - communicating status to user.";
 
                         // The user's session has expired. This could be due to them changing
@@ -2850,9 +2956,73 @@ void Daemon::refreshAccountInfo()
                         // new credentials).
                         _state.vpnSessionExpired(true);
                     }
-                });
+                }).abortable();
     }
 }
+
+#ifdef Q_OS_WIN
+void Daemon::clearSessionRecoveryRetry()
+{
+    _sessionRecoveryRetryTimer.stop();
+    _sessionRecoveryRetryAttempt = 0;
+}
+
+void Daemon::scheduleSessionRecoveryRetry(std::chrono::milliseconds minDelay)
+{
+    static constexpr int backoffSeconds[] = {15, 30, 60, 120, 300};
+    const int maxIdx = static_cast<int>(sizeof(backoffSeconds) / sizeof(backoffSeconds[0])) - 1;
+    const int idx = std::min(_sessionRecoveryRetryAttempt, maxIdx);
+    ++_sessionRecoveryRetryAttempt;
+
+    std::chrono::milliseconds delay{std::chrono::seconds{backoffSeconds[idx]}};
+    if(minDelay > delay)
+        delay = minDelay;
+
+    qInfo() << "Scheduling PIA session recovery retry in" << delay.count()
+            << "ms (attempt" << _sessionRecoveryRetryAttempt << ")";
+    _sessionRecoveryRetryTimer.start(static_cast<int>(delay.count()));
+}
+
+void Daemon::recoverSession(const QString &previousToken, const QString &password)
+{
+    const QString username = _account.username();
+    _pLoginRequest = requestSessionToken(username, password)
+        ->then(this, [this, previousToken](const QString &token) {
+            return loadAccountInfo({}, {}, token)->then(this, [this, previousToken, token](const QJsonObject &account) {
+                if(!_account.loggedIn() || _account.token() != previousToken)
+                    return;
+
+                // Updating the token must not tear down a working tunnel.
+                applySessionToken(token, account);
+                qInfo() << "Recovered PIA session using remembered credentials";
+            });
+        })
+        ->except(this, [this, previousToken](const Error &error) {
+            if(!_account.loggedIn() || _account.token() != previousToken)
+                return;
+
+            if(error.code() == Error::ApiUnauthorizedError || error.code() == Error::ApiPaymentRequiredError)
+            {
+                qWarning() << "Remembered credentials rejected (" << error << ") - session expired";
+                _account.protectedLogin({});
+                clearSessionRecoveryRetry();
+                _state.vpnSessionExpired(true);
+                return;
+            }
+
+            std::chrono::milliseconds minDelay{};
+            if(error.retryAfterTime() > 0)
+            {
+                const qint64 deltaMs = error.retryAfterTime() - QDateTime::currentMSecsSinceEpoch();
+                if(deltaMs > 0)
+                    minDelay = std::chrono::milliseconds{deltaMs};
+            }
+            qWarning() << "Transient error recovering PIA session:" << error;
+            scheduleSessionRecoveryRetry(minDelay);
+        })
+        .abortable();
+}
+#endif
 
 void Daemon::applyRefreshedDedicatedIp(const QJsonObject &tokenData, int traceIdx,
                                        std::vector<AccountDedicatedIp> &dedicatedIps)
@@ -3526,11 +3696,6 @@ void Daemon::calculateLocationPreferences()
 
 bool Daemon::obfuscationMismatch() const
 {
-#if defined(Q_OS_WIN)
-    // WireGuard-NT cannot apply Amnezia obfuscation, so the setting is ignored
-    // on Windows and never rules a location out
-    return false;
-#else
     if(_settings.method() != QStringLiteral("wireguard"))
     {
         return false;
@@ -3551,7 +3716,6 @@ bool Daemon::obfuscationMismatch() const
     {
         return !pLocation->hasPlainWireGuard();
     }
-#endif
 }
 
 bool Daemon::dedicatedIpOpenVpnMismatch() const
@@ -3990,6 +4154,7 @@ void Daemon::traceMemory()
     targets[QStringView{BRAND_CODE L"-service.exe"}] = QStringLiteral("daemon");
     targets[QStringView{BRAND_CODE L"-openvpn.exe"}] = QStringLiteral("openvpn");
     targets[QStringView{BRAND_CODE L"-wgservice.exe"}] = QStringLiteral("wireguard");
+    targets[QStringView{BRAND_CODE L"-amneziawg-service.exe"}] = QStringLiteral("amneziawg");
 
     WinHandle procSnapshot{::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
 

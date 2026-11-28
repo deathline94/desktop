@@ -59,13 +59,7 @@ Item {
         // rounded corners don't blend with it.
         // (The header renders the background color when no colored header is
         // shown.)
-        // Put it back at the top edge on Windows when sliding the dashboard
-        // though, due to the way opacity is composited by Qt the hack would
-        // become visible, and fringing isn't really noticeable during the slide.
-        // (Enabling layered rendering in the right places would eliminate this,
-        // but that causes High-DPI scaling to become bitmap-stretched because of
-        // the way the scale transform is applied.)
-        anchors.topMargin: Window.window.slideBlending ? 0 : wrapper.contentRadius
+        anchors.topMargin: wrapper.contentRadius
         color: Theme.dashboard.backgroundColor
         radius: wrapper.contentRadius
       }

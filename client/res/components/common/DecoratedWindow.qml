@@ -234,7 +234,9 @@ PiaWindow {
     }
   }
 
+  property bool persistGraphicsResources: false
+
   Component.onCompleted: {
-    NativeHelpers.initDecoratedWindow(decoratedWindow)
+    NativeHelpers.initDecoratedWindow(decoratedWindow, persistGraphicsResources)
   }
 }

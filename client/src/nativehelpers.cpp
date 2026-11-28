@@ -205,6 +205,12 @@ void NativeHelpers::initDashboardPopup(QQuickWindow *pDashboard)
     // but they might be used by window switchers, etc.
     initDecoratedWindow(pDashboard);
 
+#if defined(Q_OS_WIN)
+    // Keep the dashboard ready to reopen from the tray without rebuilding the D3D device.
+    pDashboard->setPersistentGraphics(true);
+    pDashboard->setPersistentSceneGraph(true);
+#endif
+
     qInfo() << "requested alpha:" << pDashboard->requestedFormat().alphaBufferSize()
         << "- actual alpha:" << pDashboard->format().alphaBufferSize();
 
@@ -213,7 +219,7 @@ void NativeHelpers::initDashboardPopup(QQuickWindow *pDashboard)
 #endif
 }
 
-void NativeHelpers::initDecoratedWindow(QQuickWindow *pWindow)
+void NativeHelpers::initDecoratedWindow(QQuickWindow *pWindow, bool persistGraphics)
 {
     if(!pWindow)
     {
@@ -221,11 +227,8 @@ void NativeHelpers::initDecoratedWindow(QQuickWindow *pWindow)
         return;
     }
 
-    // Tell Qt to release any resources that it can when they're not needed.
-    // It's normal to run PIA in the background for a long time with no
-    // windows open, try not to hog resources.
-    pWindow->setPersistentSceneGraph(false);
-    pWindow->setPersistentGraphics(false);
+    pWindow->setPersistentSceneGraph(persistGraphics);
+    pWindow->setPersistentGraphics(persistGraphics);
 
 #if defined(Q_OS_WIN)
     winSetIcon(*pWindow);

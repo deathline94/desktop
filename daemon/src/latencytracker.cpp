@@ -25,15 +25,21 @@
 
 #if defined(Q_OS_WIN)
 #include "win/win_ping.h"
+#include <iphlpapi.h>
 #else
 #include "posix/posix_ping.h"
+#include <QElapsedTimer>
 #endif
 
 namespace
 {
     const std::chrono::minutes latencyRefreshInterval{1};
+#if defined(Q_OS_WIN)
+    const std::chrono::seconds latencyEchoTimeout{2};
+#else
     const std::chrono::seconds latencyEchoTimeout{10};
     const std::chrono::milliseconds latencyBatchInterval{100};
+#endif
 
     //The number of measurements that LatencyHistory stores
     const int measurementHistoryCount{5};
@@ -60,6 +66,27 @@ namespace
     }
 
 #if defined(Q_OS_WIN)
+    enum class IcmpRouteCheck
+    {
+        Direct,
+        VirtualTunnel,
+        Unreachable,
+    };
+
+    IcmpRouteCheck checkIcmpRoute(quint32 address)
+    {
+        MIB_IF_ROW2 routeInterface{};
+        if(::GetBestInterface(htonl(address), &routeInterface.InterfaceIndex) != NO_ERROR ||
+           ::GetIfEntry2(&routeInterface) != NO_ERROR)
+            return IcmpRouteCheck::Unreachable;
+
+        // Userspace tunnels can answer ICMP locally, producing a false server RTT.
+        if(routeInterface.Type == IF_TYPE_PROP_VIRTUAL || routeInterface.Type == IF_TYPE_TUNNEL)
+            return IcmpRouteCheck::VirtualTunnel;
+
+        return IcmpRouteCheck::Direct;
+    }
+
     // Implementation of BatchPinger using ICMP echoes via WinIcmpEcho
     class WinIcmpBatchPinger : public BatchPinger
     {
@@ -73,11 +100,13 @@ namespace
         // always 0 for WinIcmpBatchPinger since it uses ICMP.
         WinIcmpBatchPinger(const std::vector<QSharedPointer<const Location>> &locations,
                            PendingRepliesMap &pendingReplies,
+                           LatencyTracker::Latencies &measurements,
                            std::chrono::milliseconds timeout);
     };
 
     WinIcmpBatchPinger::WinIcmpBatchPinger(const std::vector<QSharedPointer<const Location>> &locations,
                                            PendingRepliesMap &pendingReplies,
+                                           LatencyTracker::Latencies &measurements,
                                            std::chrono::milliseconds timeout)
     {
         //Ping each location.
@@ -85,17 +114,26 @@ namespace
         {
             quint32 echoAddr = selectIcmpPingAddress(pLocation);
             QPointer<WinIcmpEcho> pEcho;
-            if(echoAddr && (pEcho = WinIcmpEcho::send(echoAddr, timeout)))
+            const IcmpRouteCheck route = echoAddr ? checkIcmpRoute(echoAddr)
+                                                  : IcmpRouteCheck::Unreachable;
+            if(route == IcmpRouteCheck::Direct)
+                pEcho = WinIcmpEcho::send(echoAddr, timeout);
+
+            if(pEcho)
             {
                 // Pinged this location, put it in the pending replies.
-                pendingReplies[HostPortKey{QHostAddress{echoAddr}, 0}] = pLocation->id();
+                pendingReplies.emplace(HostPortKey{QHostAddress{echoAddr}, 0}, pLocation->id());
 
                 connect(pEcho.data(), &WinIcmpEcho::receivedReply, this,
-                        [this](quint32 address)
+                        [this](quint32 address, quint32 roundTripMs)
                         {
-                            emit receivedResponse(QHostAddress{address}, 0);
+                            emit receivedResponse(QHostAddress{address}, 0,
+                                                  std::chrono::milliseconds{roundTripMs});
                         });
             }
+            // Keep existing latency values when another virtual tunnel owns the default route.
+            else if(route != IcmpRouteCheck::VirtualTunnel)
+                measurements.push_back({pLocation->id(), std::nullopt});
         }
     }
 
@@ -112,15 +150,19 @@ namespace
         // pinged into pendingReplies (values are the location IDs).  Ports are
         // always 0 for PosixIcmpBatchPinger since it uses ICMP.
         PosixIcmpBatchPinger(const std::vector<QSharedPointer<const Location>> &locations,
-                             PendingRepliesMap &pendingReplies);
+                             PendingRepliesMap &pendingReplies,
+                             LatencyTracker::Latencies &measurements);
 
     private:
         PosixPing _ping;
+        QElapsedTimer _timeSincePing;
     };
 
     PosixIcmpBatchPinger::PosixIcmpBatchPinger(const std::vector<QSharedPointer<const Location>> &locations,
-                                               PendingRepliesMap &pendingReplies)
+                                               PendingRepliesMap &pendingReplies,
+                                               LatencyTracker::Latencies &measurements)
     {
+        _timeSincePing.start();
         //Ping each location.
         for(const auto &pLocation : locations)
         {
@@ -128,14 +170,17 @@ namespace
             if(echoAddr && _ping.sendEchoRequest(echoAddr))
             {
                 // Pinged this location, put it in the pending replies.
-                pendingReplies[HostPortKey{QHostAddress{echoAddr}, 0}] = pLocation->id();
+                pendingReplies.emplace(HostPortKey{QHostAddress{echoAddr}, 0}, pLocation->id());
             }
+            else
+                measurements.push_back({pLocation->id(), std::nullopt});
         }
 
         connect(&_ping, &PosixPing::receivedReply, this,
                 [this](quint32 addr)
                 {
-                    receivedResponse(QHostAddress{addr}, 0);
+                    emit receivedResponse(QHostAddress{addr}, 0,
+                                          std::chrono::milliseconds{_timeSincePing.elapsed()});
                 });
     }
 
@@ -200,8 +245,14 @@ void LatencyTracker::onNewMeasurements(const Latencies &measurements)
         {
             // Store the new latency measurement, and get the current aggregate
             // value.
-            auto aggregateLatency = itLocation->second.latency.updateLatency(measurement.second);
-            aggregatedMeasurements.push_back({measurement.first, aggregateLatency});
+            auto &history = itLocation->second.latency;
+            if(measurement.second)
+                aggregatedMeasurements.push_back({measurement.first, history.updateLatency(*measurement.second)});
+            else
+            {
+                history = {};
+                aggregatedMeasurements.push_back(measurement);
+            }
         }
     }
 
@@ -311,18 +362,18 @@ LatencyBatch::LatencyBatch(const std::vector<QSharedPointer<const Location>> &lo
                            QObject *pParent)
     : QObject{pParent}
 {
+#if !defined(Q_OS_WIN)
     _batchTimer.setInterval(std::chrono::milliseconds(latencyBatchInterval).count());
     _batchTimer.setSingleShot(true);
     connect(&_batchTimer, &QTimer::timeout, this,
             &LatencyBatch::onBatchElapsed);
 
-    //Start the timer before sending the ping packets
-    _timeSincePing.start();
+#endif
 
 #if defined(Q_OS_WIN)
-    _pPinger.reset(new WinIcmpBatchPinger{locations, _pendingReplies, latencyEchoTimeout});
+    _pPinger.reset(new WinIcmpBatchPinger{locations, _pendingReplies, _batchedMeasurements, latencyEchoTimeout});
 #else
-    _pPinger.reset(new PosixIcmpBatchPinger{locations, _pendingReplies});
+    _pPinger.reset(new PosixIcmpBatchPinger{locations, _pendingReplies, _batchedMeasurements});
 #endif
 
     connect(_pPinger.get(), &BatchPinger::receivedResponse, this,
@@ -336,10 +387,8 @@ LatencyBatch::LatencyBatch(const std::vector<QSharedPointer<const Location>> &lo
     }
     else
     {
-        //Nothing was sent, so there's nothing to do.
-        //Creating the LatencyBatch still succeeds, but destroy it immediately
-        //since there is nothing to do.
-        deleteLater();
+        // Let the caller connect before publishing unavailable measurements.
+        QTimer::singleShot(0, this, &LatencyBatch::onTimeoutElapsed);
     }
 }
 
@@ -353,11 +402,9 @@ void LatencyBatch::emitBatchedMeasurements()
     }
 }
 
-void LatencyBatch::onReceivedResponse(const QHostAddress &address, quint16 port)
+void LatencyBatch::onReceivedResponse(const QHostAddress &address, quint16 port,
+                                      std::chrono::milliseconds roundtripLatency)
 {
-    // Get the roundtrip latency measurement.
-    std::chrono::milliseconds roundtripLatency{_timeSincePing.elapsed()};
-
     //Look up this host in the pending replies.  Look for any possible
     //equivalent address - for example, an IPv4 address could now be represented
     //as an IPv4-mapped IPv6 address.
@@ -397,6 +444,7 @@ void LatencyBatch::onReceivedResponse(const QHostAddress &address, quint16 port)
         //Destroy this LatencyBatch
         deleteLater();
     }
+#if !defined(Q_OS_WIN)
     else
     {
         // There are still measurements being taken.  Start the batch timer if
@@ -404,6 +452,7 @@ void LatencyBatch::onReceivedResponse(const QHostAddress &address, quint16 port)
         if(!_batchTimer.isActive())
             _batchTimer.start();
     }
+#endif
 }
 
 void LatencyBatch::onTimeoutElapsed()
@@ -416,6 +465,7 @@ void LatencyBatch::onTimeoutElapsed()
 
     for(const auto &replyEntry : _pendingReplies)
     {
+        _batchedMeasurements.push_back({replyEntry.second, std::nullopt});
         qInfo() << "Location" << replyEntry.second
                 << "did not respond to latency ping";
     }

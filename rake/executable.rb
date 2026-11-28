@@ -622,8 +622,68 @@ class Executable
         # qrcXml depends on all of these files
         task qrcXml => resources
 
+        # Compile QML/JS resources ahead of time with the Qt Quick Compiler,
+        # so the QML engine loads precompiled units instead of compiling the
+        # source at runtime.
+        if qmlCacheGenAvailable?
+            resources.each do |res|
+                addQmlCacheFile(root, res) if ['.qml', '.js'].include?(File.extname(res))
+            end
+        end
+
         self
     end
+
+    private
+
+    # Whether QML resources can be compiled ahead of time with the Qt Quick
+    # Compiler.  Only enabled for release builds - debug builds set
+    # QML_DISABLE_DISK_CACHE, which also disables the cached-unit lookup, so
+    # the compiled units would be ignored there.
+    def qmlCacheGenAvailable?
+        if @qmlCacheGenAvailable.nil?
+            @qmlCacheGenAvailable = Build.release? &&
+                Tc.respond_to?(:qmlcachegenCompile) &&
+                File.file?(Qt.tool('qmlcachegen'))
+        end
+        @qmlCacheGenAvailable
+    end
+
+    # Compile one QML/JS resource file to a cached unit with qmlcachegen, and
+    # register it in this module's qmlcache loader.  The rcc resource still
+    # embeds the source as a fallback; the engine prefers the cached unit.
+    def addQmlCacheFile(root, res)
+        effectivePath = Util.deletePrefix(res, root).sub(%r{^/}, '')
+        resourcePath = '/' + effectivePath
+        cacheSrcRel = File.join('qmlcache', effectivePath + '.cpp')
+        cacheSrc = @build.artifact(cacheSrcRel)
+        cacheDir = File.dirname(cacheSrc)
+        directory cacheDir
+        file cacheSrc => [res, cacheDir] do |t|
+            puts "qmlcachegen #{@name}: #{res}"
+            Tc.qmlcachegenCompile(File.absolute_path(res), t.name, resourcePath)
+        end
+        compileSource(cacheSrc, cacheSrcRel + Tc.objectExt(cacheSrcRel))
+
+        # The loader registers all cached units with the QML engine.  It's
+        # created on the first cached file; later files add dependencies.
+        if @qmlCacheLoader.nil?
+            @qmlCachePaths = []
+            @qmlCacheLoader = @build.artifact("qmlcache_#{@name}_qmlcache_loader.cpp")
+            loaderSrc = @qmlCacheLoader
+            file loaderSrc => [@build.componentDir] do |t|
+                listFile = t.name.ext('.rsp')
+                File.write(listFile, @qmlCachePaths.join("\n") + "\n")
+                puts "qmlcachegen loader #{@name}"
+                Tc.qmlcachegenLoader(listFile, t.name, "qmlcache_#{@name}")
+            end
+            compileSource(loaderSrc, File.basename(loaderSrc) + Tc.objectExt(loaderSrc))
+        end
+        @qmlCachePaths << resourcePath
+        task @qmlCacheLoader => cacheSrc
+    end
+
+    public
 
     # Include a specific source file in the object.
     #

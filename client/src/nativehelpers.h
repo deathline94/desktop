@@ -97,7 +97,7 @@ public:
     // Do native initialization on decorated windows - settings and changelog
     // windows (pretty much anything other than the popup dashboard).
     // On Windows, sets the window icons
-    Q_INVOKABLE void initDecoratedWindow(QQuickWindow *pWindow);
+    Q_INVOKABLE void initDecoratedWindow(QQuickWindow *pWindow, bool persistGraphics = false);
 
     // Stack the second item after the first.  See QQuickItem::stackAfter()
     Q_INVOKABLE void itemStackAfter(QQuickItem *pFirst, QQuickItem *pSecond);

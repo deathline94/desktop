@@ -341,7 +341,12 @@ int clientMain(int argc, char *argv[])
     // D3D11, but it has threading issues with resource cleanup and can
     // deadlock.  This was changed in 6.0, the 'basic' render loop is now
     // always used for RHI/D3D11.
-    qputenv("QSG_RENDER_LOOP", "basic");
+    // PIA forces the 'basic' render loop, which does all rendering on the UI
+    // thread and makes every interaction lag on some systems.  Use the threaded
+    // loop so rendering runs off the UI thread.  An explicit QSG_RENDER_LOOP in
+    // the environment still wins, as a runtime fallback.
+    if(qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
+        qputenv("QSG_RENDER_LOOP", "threaded");
     // The environment variables above must be set before setting the scene
     // graph backend, this causes Qt Quick to create the RHI interface, which
     // checks the environment then.

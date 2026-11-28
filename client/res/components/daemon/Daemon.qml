@@ -153,6 +153,9 @@ QtObject {
   function login(username, password) {
     call("login", arguments);
   }
+  function loginRemembered(username, password) {
+    call("loginRemembered", arguments);
+  }
   function retryLogin() {
     call("retryLogin", arguments);
   }

@@ -157,7 +157,7 @@ PiaWindow {
 
     // The popup dashboard doesn't have a window caption, but we still get this
     // event if the user presses Alt+F4.
-    onCloseClicked: dashWindow.animHide()
+    onCloseClicked: dashWindow.hideDashboard()
   }
 
   // This hack is needed to work around spurious binding loops.
@@ -232,7 +232,7 @@ PiaWindow {
       // Hide the dashboard if it is shown - it probably isn't in the right
       // place any more, and we only know the new tray location when the icon is
       // selected.
-      animHide()
+      hideDashboard()
       if(Qt.platform.os === 'osx') {
         console.info('Workspace changed, reapply dashboard Y position')
         workspaceYHack = 1
@@ -251,23 +251,18 @@ PiaWindow {
   // All top-level windows provide this property too (it is only nonzero for
   // DashboardPopup).
   readonly property real popupAddMargin: dashPlacement.windowPadding
-  // Whether the dashboard is alpha-blending due to a slide animation
-  // (DashboardWrapper uses this)
-  readonly property bool slideBlending: slideAnimator.dashOpacity < 1
-
-  DashboardSlideAnimator {
-    id: slideAnimator
+  function hideDashboard() {
+    activateTimer.stop()
+    hide()
   }
 
-  function animShow() {
-    slideAnimator.dashVisibleState = true
-  }
+  visible: false
 
-  function animHide() {
-    slideAnimator.dashVisibleState = false
+  // Windows can take focus on tray mouse-down but deliver the click on mouse-up.
+  Timer {
+    id: trayToggleGrace
+    interval: 500
   }
-
-  visibility: slideAnimator.dashVisible ? Window.Windowed : Window.Hidden
 
   DashboardPopupPlacement {
     id: dashPlacement
@@ -278,7 +273,6 @@ PiaWindow {
     // content, but still looks pretty good, and better than the alternative of
     // snapping the mask to the larger size.
     dashAnimatingHeight: wrapperHeightAnimation.running ? contentItem.height : 0
-    slideOffset: slideAnimator.dashSlideOffset
     windowPadding: dashWindow.windowPadding
   }
 
@@ -337,12 +331,10 @@ PiaWindow {
     //   window.
     Item {
       id: slideWrapper
-      x: dashPlacement.directedSlideXOffset
-      y: dashPlacement.directedSlideYOffset
       width: dashPlacement.frameWidth
       height: dashPlacement.frameHeight
       visible: true
-      opacity: calculatingLayouts ? 0 : slideAnimator.dashOpacity
+      opacity: calculatingLayouts ? 0 : 1
 
       // Wrap the content and the tray arrow in an Item so the shadow takes both
       // into account.
@@ -373,7 +365,7 @@ PiaWindow {
               duration: Theme.animation.normalDuration
               easing.type: Easing.InOutQuad
             }
-            enabled: visible && !calculatingLayouts
+            enabled: Qt.platform.os !== 'windows' && visible && !calculatingLayouts
           }
 
           Behavior on y {
@@ -381,7 +373,7 @@ PiaWindow {
               duration: Theme.animation.normalDuration
               easing.type: Easing.InOutQuad
             }
-            enabled: visible && !calculatingLayouts
+            enabled: Qt.platform.os !== 'windows' && visible && !calculatingLayouts
           }
         }
 
@@ -406,15 +398,22 @@ PiaWindow {
   }
 
   function showAndActivate() {
+    trayToggleGrace.stop()
     // If no control has been focused yet, focus the first active control.
     if(!activeFocusItem) {
       var firstFocus = contentItem.nextItemInFocusChain(true)
       if(firstFocus)
         firstFocus.forceActiveFocus(Qt.ActiveWindowFocusReason)
     }
-    animShow()
-    activateTimer.start()
-    calculatingLayouts = true
+    if(!visible) {
+      calculatingLayouts = true
+      show()
+      activateTimer.start()
+    }
+    else {
+      raise()
+      requestActivate()
+    }
   }
 
   Timer {
@@ -482,6 +481,10 @@ PiaWindow {
   }
 
   function trayClicked(metrics) {
+    if(trayToggleGrace.running) {
+      trayToggleGrace.stop()
+      return
+    }
     // If it's currently shown as a popup, hide it.  If it's not shown or
     // shown as a window, show it as a popup.
     if(!visible) {
@@ -516,12 +519,10 @@ PiaWindow {
       }
     }
     else
-      animHide()
+      hideDashboard()
   }
 
-  // This is the padding margin added around the dashboard.  It's mainly for the
-  // drop shadow, but it also has an effect during the slide-out animation on
-  // Windows, so we apply it even when shaping with a window mask.
+  // Padding for the dashboard's drop shadow.
   readonly property int windowPadding: Theme.dashboard.windowPadding
   // This is the corner radius that the content should use.  When shaping with
   // the mask, no content rounding is needed, the mask clips off the corners.
@@ -536,14 +537,18 @@ PiaWindow {
   Connections {
     target: NativeHelpers
     function onAppFocusLost() {
-      animHide()
+      if(!dashWindow.visible)
+        return
+      if(Qt.platform.os === 'windows')
+        trayToggleGrace.restart()
+      hideDashboard()
     }
   }
 
   Shortcut {
     sequence: StandardKey.Close
     context: Qt.WindowShortcut
-    onActivated: animHide()
+    onActivated: hideDashboard()
   }
 
   // When the dashboard is shown/hidden, update UIState

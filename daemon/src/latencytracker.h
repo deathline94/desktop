@@ -22,11 +22,11 @@
 #include <common/src/settings/locations.h>
 #include "vpn.h"
 #include <QObject>
-#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QTimer>
 #include <QUdpSocket>
 #include <chrono>
+#include <optional>
 
 namespace std
 {
@@ -52,7 +52,7 @@ struct HashPair
 
 // Map of pending replies - keys are server addresses+ports that were pinged,
 // values are the associated location IDs.
-using PendingRepliesMap = std::unordered_map<HostPortKey, QString, HashPair>;
+using PendingRepliesMap = std::unordered_multimap<HostPortKey, QString, HashPair>;
 
 //LatencyHistory queues up latency measurements for a particular remote host.
 //As measurements are taken, they're queued up in LatencyHistory, which
@@ -103,8 +103,8 @@ private:
     };
 
 public:
-    // Group of latency measurements - location IDs and latency values.
-    using Latencies = std::vector<QPair<QString, std::chrono::milliseconds>>;
+    // An empty measurement means the location's latency could not be measured.
+    using Latencies = std::vector<QPair<QString, std::optional<std::chrono::milliseconds>>>;
 
 public:
     // LatencyTracker begins with measurements stopped - call start() to enable
@@ -194,16 +194,15 @@ signals:
     // It's possible that the BatchPinger could receive spurious replies from
     // hosts that weren't pinged in this batch; the receiver of this signal
     // should ignore these.
-    void receivedResponse(const QHostAddress &address, quint16 port);
+    void receivedResponse(const QHostAddress &address, quint16 port,
+                          std::chrono::milliseconds roundTrip);
 };
 
 // LatencyBatch represents one batch of latency measurements.
 // LatencyTracker creates a batch each time it needs to measure latency to one or
 // more servers.
 //
-// LatencyBatch sends UDP packets to each configured address, then waits for
-// echos until the timeout time elapses.  When a reply is received, it
-// calculates the measured latency.  Groups of measurements are emitted in the
+// LatencyBatch sends ICMP echo requests and groups measurements for the
 // newMeasurements signal, which LatencyTracker forwards on.
 //
 // Once all measurements are received, or if the timeout time elapses,
@@ -224,8 +223,7 @@ public:
 signals:
     // This signal is emitted when new measurements have been calculated.
     // Each location specified in the constructor will be emitted up to one
-    // time.  Locations that do not respond within the timeout will not be
-    // emitted at all.
+    // time. A location without a reply has an empty latency value.
     //
     // (As above, moc requires redundant qualifications of nested types; it
     // also can't figure out a type alias)
@@ -235,15 +233,13 @@ private:
     void emitBatchedMeasurements();
 
 private:
-    void onReceivedResponse(const QHostAddress &address, quint16 port);
+    void onReceivedResponse(const QHostAddress &address, quint16 port,
+                            std::chrono::milliseconds roundTrip);
     void onTimeoutElapsed();
     // The batch timer has elapsed, process the batched measurements
     void onBatchElapsed();
 
 private:
-    //This timer measures the elapsed time since the pings were sent, which is
-    //used to calculate latency when the echoes are received.
-    QElapsedTimer _timeSincePing;
     //This map holds the addresses that we haven't heard echoes from yet.
     //Values are the location IDs that we received in the constructor.
     PendingRepliesMap _pendingReplies;
