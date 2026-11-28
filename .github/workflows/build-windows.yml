@@ -1,0 +1,79 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    env:
+      GITHUB_CI: "1"
+      VARIANT: release
+      ARCHITECTURE: x86_64
+      PIA_SKIP_SIGNING: "1"
+      SKIP_DEBUG_SYMBOLS: "1"
+      PIA_OVERRIDE_VERSION: v3.8.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: deps/amneziawg-service/go.mod
+
+      - name: Test and build AmneziaWG Windows service
+        shell: pwsh
+        working-directory: deps/amneziawg-service
+        run: |
+          go test -v .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags="-s -w" -o ../../deps/built/win/x86_64/pia-amneziawg-service.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Qt 6.2.4
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.2.4"
+          host: windows
+          target: desktop
+          arch: win64_msvc2019_64
+
+      - name: Configure Qt environment
+        shell: pwsh
+        run: |
+          $qtRoot = (Split-Path $env:Qt6_DIR -Parent).Replace('\', '/')
+          "QTROOT=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$env:Qt6_DIR\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          rake test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          rake installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package staged binaries
+        shell: pwsh
+        run: |
+          Compress-Archive -Path out/pia_release_x86_64/stage/* -DestinationPath out/pia_release_x86_64/pia-windows-stage.zip
+
+      - name: Upload installer and staged binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pia-windows-x86_64
+          path: |
+            out/pia_release_x86_64/artifacts/*.exe
+            out/pia_release_x86_64/pia-windows-stage.zip
+          if-no-files-found: error
