@@ -27,6 +27,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: deps/amneziawg-service/go.mod
+          cache-dependency-path: deps/amneziawg-service/go.sum
 
       - name: Test and build AmneziaWG Windows service
         shell: pwsh
@@ -48,9 +49,9 @@ jobs:
       - name: Configure Qt environment
         shell: pwsh
         run: |
-          $qtRoot = (Split-Path $env:Qt6_DIR -Parent).Replace('\', '/')
+          $qtRoot = (Split-Path $env:QT_ROOT_DIR -Parent).Replace('\', '/')
           "QTROOT=$qtRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "$env:Qt6_DIR\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$env:QT_ROOT_DIR\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Run unit tests
         shell: pwsh
