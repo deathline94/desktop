@@ -1,4 +1,9 @@
 # Changelog
+### v3.8.1
+* Windows: Added WireGuard AmneziaWG obfuscation driver (`pia-amneziawg-service.exe`) and client/CLI (`piactl`) support, matching Linux/macOS/Android
+* Windows: Added opt-in DPAPI credential remembering with automatic session recovery on expired login tokens
+* Windows: Improved latency measurement accuracy using kernel ICMP RTT and reduced UI/QML overhead
+
 ### v3.8.0
 * Windows: WireGuard now uses the WireGuard-NT 1.1 kernel driver, boosting WireGuard speeds by more than 3x on higher-bandwidth systems
 * Windows: Added the OpenVPN DCO kernel driver, selectable as the virtual network driver for OpenVPN. It can boost connection bandwidth by 2x or more, depending on the system and connection
