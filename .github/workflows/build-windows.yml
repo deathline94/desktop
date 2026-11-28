@@ -85,7 +85,7 @@ jobs:
         with:
           name: pia-windows-x86_64
           path: |
-            out/pia_release_x86_64/artifacts/*.exe
+            out/pia_release_x86_64/installer/*.exe
             out/pia_release_x86_64/pia-windows-stage.zip
           if-no-files-found: error
 
@@ -96,7 +96,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          $files = @(Get-ChildItem "out/pia_release_x86_64/artifacts/*.exe" | ForEach-Object { $_.FullName })
+          $files = @(Get-ChildItem "out/pia_release_x86_64/installer/*.exe" | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "No installer .exe found in out/pia_release_x86_64/installer" }
           $files += (Resolve-Path "out/pia_release_x86_64/pia-windows-stage.zip").Path
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
